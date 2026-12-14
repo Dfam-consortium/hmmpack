@@ -29,6 +29,16 @@ pub mod math;
 mod prior;
 
 pub use codec::{Info, Kind, VERSION, decode, encode, encode_with_info};
+pub use hmmio::Model;
+
+/// Parse one model from either HMMER3 text or a blob written by [`encode`].
+///
+/// Text is recognised by its `HMMER3` first line; anything else is treated as a blob.
+/// Numbers are returned exactly as stored, as -ln(p) scaled by 1e5, so a packed model
+/// and its original text give identical results.
+pub fn load_model(data: &[u8]) -> Result<Model> {
+    if data.starts_with(b"HMMER3") { hmmio::parse(data) } else { hmmio::parse(&decode(data)?) }
+}
 
 #[derive(Debug)]
 pub enum Error {
