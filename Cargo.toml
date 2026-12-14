@@ -1,0 +1,26 @@
+[package]
+name = "hmmpack"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Compact, lossless per-model compression of HMMER3 profile HMM files"
+license = "CC0-1.0"
+repository = "https://github.com/Dfam-consortium/hmmpack"
+readme = "README.md"
+keywords = ["bioinformatics", "compression", "hmmer", "hmm", "dfam"]
+categories = ["compression", "science", "command-line-utilities"]
+
+[lib]
+name = "hmmpack"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hmmpack"
+path = "src/main.rs"
+
+[dependencies]
+liblzma = { version = "0.4", default-features = false, features = ["static"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
