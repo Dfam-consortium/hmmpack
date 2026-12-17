@@ -39,6 +39,10 @@ let text = hmmpack::decode(&blob)?;      // Vec<u8>
 cannot be coded structurally, or that plain `.xz` compresses better, is stored as plain
 `.xz` inside the blob, so a blob is never larger than `xz -9e` plus one byte.
 
+Limits: a model's text may be at most 64 MiB (the largest Dfam model is under 6 MB). The
+decoder enforces the same limit on what a blob may expand to, so a damaged or crafted
+blob gives an error rather than an unbounded allocation.
+
 ## What "lossless" means here
 
 * Header lines are kept byte for byte.

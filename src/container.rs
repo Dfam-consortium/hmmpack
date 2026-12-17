@@ -89,22 +89,33 @@ fn lz_raw_decode(data: &[u8], tag: u8, n: usize) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Most bytes one blob may decode to: the model text of a plain blob, or all streams of a
+/// structured blob together. Real models are far smaller (largest seen: 5.6 MB), and the
+/// limit keeps a damaged or crafted blob from making the decoder allocate without bound.
+pub const MAX_TEXT: usize = 64 << 20;
+
+/// Memory limit for the xz decoder (preset 9e needs about 65 MiB).
+const XZ_MEMLIMIT: u64 = 128 << 20;
+
 /// Plain .xz (preset 9 extreme) of a whole model: the fallback representation.
 pub fn xz_encode(data: &[u8]) -> Result<Vec<u8>> {
     run_encoder(Stream::new_easy_encoder(9 | PRESET_EXTREME, Check::Crc64).map_err(lz_err)?, data)
 }
 
 pub fn xz_decode(data: &[u8]) -> Result<Vec<u8>> {
-    let mut stream = Stream::new_stream_decoder(u64::MAX, 0).map_err(lz_err)?;
-    let mut out = Vec::with_capacity(data.len() * 6 + 4096);
+    let mut stream = Stream::new_stream_decoder(XZ_MEMLIMIT, 0).map_err(lz_err)?;
+    let mut out = Vec::with_capacity((data.len() * 6 + 4096).min(MAX_TEXT + 1));
     let mut consumed = 0;
     loop {
         if out.capacity() == out.len() {
-            out.reserve(out.len().max(4096));
+            out.reserve(out.len().max(4096).min(MAX_TEXT + 1 - out.len()));
         }
         let (bi, bo) = (stream.total_in(), stream.total_out());
         let status = stream.process_vec(&data[consumed..], &mut out, Action::Finish).map_err(lz_err)?;
         consumed += (stream.total_in() - bi) as usize;
+        if out.len() > MAX_TEXT {
+            return Err(Error::Corrupt("decoded model larger than the size limit"));
+        }
         if status == Status::StreamEnd {
             return Ok(out);
         }
@@ -190,11 +201,13 @@ impl Writer {
 pub struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,
+    /// Bytes the remaining streams may still decode to (see [`MAX_TEXT`]).
+    budget: usize,
 }
 
 impl<'a> Reader<'a> {
     pub fn new(buf: &'a [u8], pos: usize) -> Self {
-        Reader { buf, pos }
+        Reader { buf, pos, budget: MAX_TEXT }
     }
 
     pub fn uv(&mut self) -> Result<u64> {
@@ -226,9 +239,10 @@ impl<'a> Reader<'a> {
         if n == 0 {
             return Ok(Vec::new());
         }
-        if n > 1 << 31 {
-            return Err(Error::Corrupt("stream too large"));
+        if n > self.budget {
+            return Err(Error::Corrupt("blob decodes to more than the size limit"));
         }
+        self.budget -= n;
         if tag == 0 {
             return Ok(self.take(n)?.to_vec());
         }

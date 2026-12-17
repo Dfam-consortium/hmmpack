@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::container::{Reader, Writer, crc32, put_uv, xz_decode, xz_encode};
+use crate::container::{MAX_TEXT, Reader, Writer, crc32, put_uv, xz_decode, xz_encode};
 use crate::countmodel as cm;
 use crate::hmmio::{self, Model, tokens};
 use crate::math::{exp, log, rint};
@@ -23,6 +23,14 @@ const INS_DEF: i64 = 138629; // ln 4
 const TI_DEF: [i64; 2] = [146634, 26236];
 const TD_DEF: [i64; 2] = [109861, 40547];
 const ESC: u8 = 255;
+/// Most match states x alphabet size in a structured blob. Any model text within
+/// [`MAX_TEXT`] is smaller (each value takes at least 9 bytes, twice per state).
+const MAX_VALUES: usize = 1 << 22;
+
+/// Whether a model's dimensions are within what the structured format accepts.
+fn dims_ok(k: usize, nm: usize) -> bool {
+    (2..=255).contains(&k) && nm > 0 && nm.checked_mul(k).is_some_and(|v| v <= MAX_VALUES)
+}
 const DNA: [&[u8]; 4] = [b"A", b"C", b"G", b"T"];
 
 fn corrupt<T>(msg: &'static str) -> Result<T> {
@@ -163,9 +171,10 @@ fn enc_group(w: &mut Writer, name: &'static str, v: &[i64], k: usize) -> Result<
     Ok(())
 }
 
-fn dec_group(r: &mut Reader, k: usize) -> Result<Vec<i64>> {
+/// Decode `n` rows of `k` values; every stream length is checked before allocating.
+fn dec_group(r: &mut Reader, n: usize, k: usize) -> Result<Vec<i64>> {
     let am = r.get()?;
-    let n = am.len();
+    expect_len(&am, n)?;
     let pred = Pred::read(r)?;
     expect_len(&pred.code, n)?;
     let mut others = vec![0i64; n * (k - 1)];
@@ -201,8 +210,7 @@ fn enc_flagged(w: &mut Writer, name: &'static str, v: &[i64], k: usize, default:
 
 fn dec_flagged(r: &mut Reader, n: usize, k: usize, default: &[i64]) -> Result<Vec<i64>> {
     let isdef = unpackbits(&r.get()?, n)?;
-    let rest = dec_group(r, k)?;
-    expect_len(&rest, isdef.iter().filter(|&&d| !d).count() * k)?;
+    let rest = dec_group(r, isdef.iter().filter(|&&d| !d).count(), k)?;
     let mut it = rest.chunks_exact(k);
     let mut v = Vec::with_capacity(n * k);
     for &d in &isdef {
@@ -266,10 +274,10 @@ fn enc_mat_dna(w: &mut Writer, mat: &[i64]) -> Result<Vec<Option<i64>>> {
     Ok(running(&c.cls, &c.w))
 }
 
-fn dec_mat_dna(r: &mut Reader) -> Result<(Vec<i64>, Vec<Option<i64>>)> {
+fn dec_mat_dna(r: &mut Reader, n: usize) -> Result<(Vec<i64>, Vec<Option<i64>>)> {
     let cls = r.get()?;
+    expect_len(&cls, n)?;
     let a = r.get()?;
-    let n = cls.len();
     expect_len(&a, n)?;
     if cls.iter().any(|&c| c > 2) || a.iter().any(|&x| x > 3) {
         return corrupt("bad column class");
@@ -677,6 +685,9 @@ fn encode_structured(text: &[u8]) -> Result<Writer> {
     let m: Model = hmmio::parse(text)?;
     let k = m.alpha.len();
     let nm = m.ann.len();
+    if !dims_ok(k, nm) {
+        return model_err("model too large for the structured format");
+    }
     let mut w = Writer::default();
     enc_header(&mut w, &m.header)?;
     // alphabet, sizes and the few rows that may contain '*'
@@ -797,7 +808,7 @@ fn decode_structured(blob: &[u8]) -> Result<Vec<u8>> {
     let alpha: Vec<&[u8]> = tokens(&misc[..nl]).collect();
     let mut rr = Reader::new(&misc, nl + 1);
     let (k, nm, has_compo) = (rr.uv()? as usize, rr.uv()? as usize, rr.uv()?);
-    if k != alpha.len() || k < 2 || nm == 0 || nm > 1 << 28 {
+    if k != alpha.len() || !dims_ok(k, nm) {
         return corrupt("bad model dimensions");
     }
     let mut rd = |n: usize| -> Result<Vec<i64>> { (0..n).map(|_| Ok(rr.uv()? as i64 - 1)).collect() };
@@ -815,14 +826,12 @@ fn decode_structured(blob: &[u8]) -> Result<Vec<u8>> {
     let n = nm - 1;
     let (mat, ins, run);
     if alpha.iter().copied().eq(DNA) {
-        let (m, rn) = dec_mat_dna(&mut r)?;
-        expect_len(&m, nm * 4)?;
+        let (m, rn) = dec_mat_dna(&mut r, nm)?;
         mat = m;
         ins = dec_ins_dna(&mut r, nm)?;
         run = Some(rn);
     } else {
-        mat = dec_group(&mut r, k)?;
-        expect_len(&mat, nm * k)?;
+        mat = dec_group(&mut r, nm, k)?;
         ins = dec_flagged(&mut r, nm, k, &vec![INS_DEF; k])?;
         run = None;
     }
@@ -900,6 +909,9 @@ pub fn encode(text: &[u8]) -> Result<Vec<u8>> {
 }
 
 pub fn encode_with_info(text: &[u8]) -> Result<(Vec<u8>, Info)> {
+    if text.len() > MAX_TEXT {
+        return model_err(&format!("model text is larger than {} MiB", MAX_TEXT >> 20));
+    }
     let mut plain = vec![0u8];
     plain.extend_from_slice(&xz_encode(text)?);
     let attempt = encode_structured(text).and_then(|w| {
@@ -924,5 +936,86 @@ pub fn decode(blob: &[u8]) -> Result<Vec<u8>> {
         Some(0) => xz_decode(&blob[1..]),
         Some(&VERSION) => decode_structured(blob),
         Some(&v) => Err(Error::Unsupported(v)),
+    }
+}
+
+#[cfg(test)]
+mod hostile {
+    //! Crafted blobs must fail cleanly and quickly, without huge allocations.
+    use super::*;
+
+    /// A structured blob up to and including the model description, with an empty header.
+    fn start(alpha_len: usize, k: usize, nm: usize) -> Writer {
+        let mut w = Writer::default();
+        w.put("t", b"HMMER3/f").unwrap();
+        w.put("t", b"").unwrap();
+        for _ in 0..3 {
+            w.ints("t", &[], 2).unwrap();
+        }
+        w.put("t", b"").unwrap();
+        let mut misc: Vec<u8> = (0..alpha_len).flat_map(|i| [b'a' + (i % 26) as u8, b' ']).collect();
+        misc.push(b'\n');
+        put_uv(&mut misc, k as u64);
+        put_uv(&mut misc, nm as u64);
+        put_uv(&mut misc, 0);
+        for _ in 0..k.min(300) + 14 {
+            put_uv(&mut misc, 1);
+        }
+        w.put("t", &misc).unwrap();
+        w
+    }
+
+    fn blob(w: Writer) -> Vec<u8> {
+        let mut b = vec![VERSION];
+        b.extend_from_slice(&w.buf);
+        b
+    }
+
+    #[test]
+    fn rejects_alphabet_over_255() {
+        assert!(decode(&blob(start(300, 300, 10))).is_err());
+    }
+
+    #[test]
+    fn rejects_huge_dimensions() {
+        assert!(decode(&blob(start(20, 20, 50_000_000))).is_err());
+    }
+
+    #[test]
+    fn checks_row_count_before_allocating() {
+        // A valid protein-sized model description, then a 40 MB argmin stream that packs
+        // to a few KB. Allocating from its length would need 40M x 19 x 8 bytes.
+        let nm = 1000;
+        let mut w = start(20, 20, nm);
+        w.ints("ann", &vec![0; nm], 3).unwrap();
+        w.put("ann", &vec![b'a'; nm]).unwrap();
+        w.put("ann", b"").unwrap();
+        w.put("mat", &vec![0u8; 40 << 20]).unwrap();
+        w.put("mat", &vec![128u8; 40 << 20]).unwrap();
+        w.ints("mat", &[], 3).unwrap();
+        let b = blob(w);
+        assert!(b.len() < 100_000, "{}", b.len());
+        assert!(decode(&b).is_err());
+    }
+
+    #[test]
+    fn stream_budget_is_enforced() {
+        // 80 MB of header text in one stream: over the per-blob limit.
+        let mut w = Writer::default();
+        w.put("t", &vec![b'x'; 80 << 20]).unwrap();
+        assert!(matches!(decode(&blob(w)), Err(Error::Corrupt(_))));
+    }
+
+    #[test]
+    fn xz_output_is_limited() {
+        let mut b = vec![0u8];
+        b.extend_from_slice(&xz_encode(&vec![b'\n'; MAX_TEXT + 1]).unwrap());
+        assert!(b.len() < 100_000, "{}", b.len());
+        assert!(matches!(decode(&b), Err(Error::Corrupt(_))));
+    }
+
+    #[test]
+    fn oversized_text_is_refused_by_the_encoder() {
+        assert!(encode(&vec![b'\n'; MAX_TEXT + 1]).is_err());
     }
 }
