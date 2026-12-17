@@ -6,7 +6,8 @@
 //! Anything the decoder recomputes in floating point (sum-to-one predictions, prior-model
 //! columns, transition predictions) is only relied on when its unrounded value is at
 //! least [`countmodel::GUARD`] from a rounding boundary; otherwise the encoder stores the
-//! value explicitly. A CRC-32 of every decoded number is checked at the end.
+//! value explicitly. A CRC-32 of the complete decoded text (header, annotation and numbers)
+//! is checked at the end.
 
 use std::collections::BTreeMap;
 
@@ -618,17 +619,58 @@ fn dec_header(r: &mut Reader, out: &mut Vec<u8>) -> Result<()> {
 
 // ------------------------------------------------------------------ whole model
 
-fn crc_values(parts: &[&[i64]]) -> u32 {
-    let mut c = 0;
-    let mut buf = Vec::new();
-    for p in parts {
-        buf.clear();
-        for &v in *p {
-            buf.extend_from_slice(&v.to_le_bytes());
-        }
-        c = crc32(c, &buf);
+/// The model from the `HMM` line on, as it is written out.
+struct Body<'a> {
+    alpha: &'a [&'a [u8]],
+    compo: Option<&'a [i64]>,
+    ins0: &'a [i64],
+    tr0: &'a [i64],
+    /// M x K match emissions.
+    mat: &'a [i64],
+    /// M x K insert emissions.
+    ins: &'a [i64],
+    /// M x 7 transitions, the last node included.
+    tr: &'a [i64],
+    /// MAP value of each match line.
+    pos: &'a [i64],
+    /// Consensus symbol of each match line.
+    cons: &'a [&'a [u8]],
+    /// Further one-byte annotation columns, each M long.
+    other: &'a [&'a [u8]],
+}
+
+/// Write the model body in standard HMMER3 layout. The encoder and the decoder both use
+/// this, so the CRC the encoder stores is that of the exact text the decoder must return.
+fn render_body(out: &mut Vec<u8>, b: &Body) {
+    let k = b.alpha.len();
+    out.extend_from_slice(b"HMM     ");
+    for a in b.alpha {
+        out.extend_from_slice(b"     ");
+        out.extend_from_slice(a);
+        out.extend_from_slice(b"   ");
     }
-    c
+    out.extend_from_slice(b"\n            m->m     m->i     m->d     i->m     i->i     d->m     d->d\n");
+    if let Some(c) = b.compo {
+        push_row(out, b"  COMPO ", c);
+    }
+    push_row(out, b"        ", b.ins0);
+    push_row(out, b"        ", b.tr0);
+    for i in 0..b.pos.len() {
+        out.extend_from_slice(format!("{:7} ", i + 1).as_bytes());
+        for &v in &b.mat[i * k..(i + 1) * k] {
+            push_val(out, v);
+        }
+        out.extend_from_slice(format!(" {:6} ", b.pos[i]).as_bytes());
+        out.extend_from_slice(b.cons[i]);
+        for c in b.other {
+            out.push(b' ');
+            out.push(c[i]);
+        }
+        out.push(b'\n');
+        push_row(out, b"        ", &b.ins[i * k..(i + 1) * k]);
+        push_row(out, b"        ", &b.tr[i * 7..(i + 1) * 7]);
+    }
+    out.extend_from_slice(b"//\n");
 }
 
 fn encode_structured(text: &[u8]) -> Result<Writer> {
@@ -656,6 +698,7 @@ fn encode_structured(text: &[u8]) -> Result<Writer> {
     }
     let mut prev = 0i64;
     let mut map = Vec::with_capacity(nm);
+    let mut pos = Vec::with_capacity(nm);
     for a in &m.ann {
         let f = &a[0];
         if f.is_empty() || f.len() > 9 || !f.iter().all(u8::is_ascii_digit) {
@@ -663,6 +706,7 @@ fn encode_structured(text: &[u8]) -> Result<Writer> {
         }
         let v = f.iter().fold(0i64, |n, &b| n * 10 + (b - b'0') as i64);
         map.push(v - prev - 1);
+        pos.push(v);
         prev = v;
     }
     w.ints(A, &map, 3)?;
@@ -697,7 +741,34 @@ fn encode_structured(text: &[u8]) -> Result<Writer> {
     enc_tm(&mut w, &col(0, 3), run.as_deref())?;
     enc_flagged(&mut w, "ti", &col(3, 5), 2, &TI_DEF)?;
     enc_flagged(&mut w, "td", &col(5, 7), 2, &TD_DEF)?;
-    w.put("crc", &crc_values(&[&m.mat, &m.ins, t]).to_le_bytes())?;
+    // CRC-32 of the whole text the decoder must produce: the header lines as given, then
+    // the body in standard layout. If the decoder would produce anything else, the trial
+    // decode in `encode_with_info` fails and the model is stored as plain xz.
+    let mut expect = Vec::with_capacity(text.len());
+    for line in &m.header {
+        expect.extend_from_slice(line);
+        expect.push(b'\n');
+    }
+    let alpha: Vec<&[u8]> = m.alpha.iter().map(Vec::as_slice).collect();
+    let cons: Vec<&[u8]> = m.ann.iter().map(|a| a[1].as_slice()).collect();
+    let other_cols: Vec<Vec<u8>> = (2..na).map(|c| m.ann.iter().map(|a| a[c][0]).collect()).collect();
+    let other_refs: Vec<&[u8]> = other_cols.iter().map(Vec::as_slice).collect();
+    render_body(
+        &mut expect,
+        &Body {
+            alpha: &alpha,
+            compo: m.compo.as_deref(),
+            ins0: &m.ins0,
+            tr0: &m.tr0,
+            mat: &m.mat,
+            ins: &m.ins,
+            tr: &m.tr,
+            pos: &pos,
+            cons: &cons,
+            other: &other_refs,
+        },
+    );
+    w.put("crc", &crc32(0, &expect).to_le_bytes())?;
     Ok(w)
 }
 
@@ -764,46 +835,37 @@ fn decode_structured(blob: &[u8]) -> Result<Vec<u8>> {
         t.extend_from_slice(&ti[i * 2..i * 2 + 2]);
         t.extend_from_slice(&td[i * 2..i * 2 + 2]);
     }
+    t.extend_from_slice(&trl);
     let crc = r.get()?;
-    if crc.len() != 4 || u32::from_le_bytes([crc[0], crc[1], crc[2], crc[3]]) != crc_values(&[&mat, &ins, &t]) {
+    let crc = <[u8; 4]>::try_from(crc.as_slice()).map_err(|_| Error::Corrupt("bad checksum field"))?;
+    let mut pos = Vec::with_capacity(nm);
+    let mut p = 0i64;
+    for &d in &map {
+        p += d + 1;
+        pos.push(p);
+    }
+    let cons: Vec<&[u8]> = (0..nm)
+        .map(|i| if cons[i] != 0 { std::slice::from_ref(&cons[i]) } else { alpha[argmin(&mat[i * k..(i + 1) * k])] })
+        .collect();
+    render_body(
+        &mut out,
+        &Body {
+            alpha: &alpha,
+            compo: compo.as_deref(),
+            ins0: &ins0,
+            tr0: &tr0,
+            mat: &mat,
+            ins: &ins,
+            tr: &t,
+            pos: &pos,
+            cons: &cons,
+            other: &other,
+        },
+    );
+    // The CRC covers every byte returned: header, annotation and numbers.
+    if u32::from_le_bytes(crc) != crc32(0, &out) {
         return Err(Error::Checksum);
     }
-    // ---- regenerate the text in standard HMMER3 layout
-    out.extend_from_slice(b"HMM     ");
-    for a in &alpha {
-        out.extend_from_slice(b"     ");
-        out.extend_from_slice(a);
-        out.extend_from_slice(b"   ");
-    }
-    out.extend_from_slice(b"\n            m->m     m->i     m->d     i->m     i->i     d->m     d->d\n");
-    if let Some(c) = &compo {
-        push_row(&mut out, b"  COMPO ", c);
-    }
-    push_row(&mut out, b"        ", &ins0);
-    push_row(&mut out, b"        ", &tr0);
-    let mut pos = 0i64;
-    for i in 0..nm {
-        let row = &mat[i * k..(i + 1) * k];
-        out.extend_from_slice(format!("{:7} ", i + 1).as_bytes());
-        for &v in row {
-            push_val(&mut out, v);
-        }
-        pos += map[i] + 1;
-        out.extend_from_slice(format!(" {pos:6} ").as_bytes());
-        if cons[i] != 0 {
-            out.push(cons[i]);
-        } else {
-            out.extend_from_slice(alpha[argmin(row)]);
-        }
-        for c in &other {
-            out.push(b' ');
-            out.push(c[i]);
-        }
-        out.push(b'\n');
-        push_row(&mut out, b"        ", &ins[i * k..(i + 1) * k]);
-        push_row(&mut out, b"        ", if i < n { &t[i * 7..(i + 1) * 7] } else { &trl });
-    }
-    out.extend_from_slice(b"//\n");
     Ok(out)
 }
 

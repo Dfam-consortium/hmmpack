@@ -1,6 +1,5 @@
-//! Reference models and blobs. The `.hmmz` files were written by hmmpack 0.1.0 (and are
-//! byte-identical to the output of the Python prototype); every later build must decode
-//! them to exactly the same text.
+//! Reference models and blobs. The `.hmmz` files were written by hmmpack 0.1.0; every
+//! later build must decode them to exactly the same text.
 
 const CASES: [(&str, &[u8], &[u8]); 4] = [
     ("dfam_human", include_bytes!("data/dfam_human.hmm"), include_bytes!("data/dfam_human.hmmz")),
@@ -93,4 +92,24 @@ fn damaged_numbers_are_detected() {
         }
     }
     assert!(errors > 0, "errors {errors}, unchanged {same}");
+}
+
+#[test]
+fn damaged_blobs_never_decode_to_different_text() {
+    // The CRC covers the whole decoded text, header and annotation included: a damaged
+    // blob gives an error or the original text, never anything else.
+    for (name, text, blob) in CASES.iter().filter(|c| c.2[0] != 0) {
+        let mut errors = 0;
+        for i in 1..blob.len() {
+            for bit in [0x01u8, 0x80] {
+                let mut b = blob.to_vec();
+                b[i] ^= bit;
+                match hmmpack::decode(&b) {
+                    Err(_) => errors += 1,
+                    Ok(t) => assert_eq!(&t[..], &text[..], "{name}: byte {i} bit {bit:#x}"),
+                }
+            }
+        }
+        assert!(errors > 0, "{name}");
+    }
 }

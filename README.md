@@ -73,13 +73,11 @@ divide, which are exactly specified. Three further safeguards:
 
 * The encoder only relies on a recomputed value when its unrounded result is well away
   from a rounding boundary; otherwise it stores the value explicitly.
-* Each structured blob carries a CRC-32 of all decoded numbers. A mismatch is an error;
-  the decoder never returns numbers that differ from those encoded.
+* Each structured blob carries a CRC-32 of the complete decoded text: header lines,
+  annotation and numbers. A mismatch is an error; the decoder never returns text that
+  differs from what the encoder checked.
 * The test suite pins the bit-level output of the math functions and decodes reference
   blobs.
-
-The CRC covers the numbers only. Header and annotation text are stored verbatim and rely
-on the storage layer for integrity.
 
 The constants in `src/prior.rs` and `src/countmodel.rs`, and the functions in
 `src/math.rs`, are part of the format. Changing any of them requires a new format

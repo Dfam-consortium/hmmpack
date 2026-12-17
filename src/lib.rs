@@ -15,8 +15,8 @@
 //!
 //! The decoder recomputes part of each model from HMMER's Dirichlet prior. All floating
 //! point it uses comes from [`math`], which is built only from exactly specified IEEE 754
-//! operations, so a blob decodes to the same values on every platform. A CRC-32 over all
-//! decoded numbers is verified as a last line of defence.
+//! operations, so a blob decodes to the same values on every platform. A CRC-32 of the
+//! complete decoded text is verified as a last line of defence.
 
 // Index loops mirror the reference implementation's array arithmetic.
 #![allow(clippy::needless_range_loop)]
