@@ -1,3 +1,15 @@
+hmmpack is dedicated to the public domain under CC0 1.0 Universal (below), with one
+exception: the exp and log routines in src/math.rs are derived from fdlibm and remain
+under its notice, which must be kept with them:
+
+    Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+    Developed at SunPro, a Sun Microsystems, Inc. business.
+    Permission to use, copy, modify, and distribute this
+    software is freely granted, provided that this notice
+    is preserved.
+
+------------------------------------------------------------------------------
+
 Creative Commons Legal Code
 
 CC0 1.0 Universal
