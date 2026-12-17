@@ -12,8 +12,6 @@ usage:
   hmmpack encode <model.hmm> <model.hmmz>     compress one model
   hmmpack decode <model.hmmz> <model.hmm>     decompress one model
   hmmpack verify <models.hmm> [threads]       round-trip every model in a file and report sizes
-  hmmpack encode-all <models.hmm> <out.bin>   one blob per model, each preceded by its length (u32 LE)
-  hmmpack decode-all <in.bin> <models.hmm>    inverse of encode-all
 ";
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -26,8 +24,6 @@ fn main() -> ExitCode {
         ["decode", i, o] => decode(i, o),
         ["verify", i] => verify(i, 0),
         ["verify", i, t] => t.parse().map_err(Into::into).and_then(|t| verify(i, t)),
-        ["encode-all", i, o] => encode_all(i, o),
-        ["decode-all", i, o] => decode_all(i, o),
         ["-V"] | ["--version"] => {
             println!("hmmpack {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -82,37 +78,6 @@ fn par_map<T: Sync, R: Send>(items: &[T], nthreads: usize, f: impl Fn(&T) -> R +
     });
     parts.sort_by_key(|p| p.0);
     parts.into_iter().map(|p| p.1).collect()
-}
-
-fn encode_all(input: &str, output: &str) -> Res<()> {
-    let data = std::fs::read(input)?;
-    let models = hmmio::split_models(&data);
-    let mut out = Vec::new();
-    for blob in par_map(&models, 0, |m| hmmpack::encode(m)) {
-        let blob = blob?;
-        out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
-        out.extend_from_slice(&blob);
-    }
-    std::fs::write(output, out)?;
-    Ok(())
-}
-
-fn decode_all(input: &str, output: &str) -> Res<()> {
-    let data = std::fs::read(input)?;
-    let mut blobs = Vec::new();
-    let mut pos = 0;
-    while pos < data.len() {
-        let head = data.get(pos..pos + 4).ok_or("truncated input")?;
-        let n = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-        blobs.push(data.get(pos + 4..pos + 4 + n).ok_or("truncated input")?);
-        pos += 4 + n;
-    }
-    let mut out = Vec::new();
-    for text in par_map(&blobs, 0, |b| hmmpack::decode(b)) {
-        out.extend_from_slice(&text?);
-    }
-    std::fs::write(output, out)?;
-    Ok(())
 }
 
 fn verify(input: &str, nthreads: usize) -> Res<()> {
