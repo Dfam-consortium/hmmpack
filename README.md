@@ -21,14 +21,14 @@ Every model in these sets decodes to byte-identical text.
 ## Usage
 
 ```sh
-cargo build --release
+cargo install hmmpack                # or, from a clone: cargo build --release
 
 hmmpack encode model.hmm model.hmmz
 hmmpack decode model.hmmz model.hmm
 hmmpack verify models.hmm            # round-trip every model in a file, report sizes
 ```
 
-As a library:
+As a library (`cargo add hmmpack`):
 
 ```rust
 let blob = hmmpack::encode(&text)?;      // Vec<u8>
