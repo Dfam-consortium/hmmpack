@@ -6,9 +6,18 @@ build-backend = "maturin"
 name = "pyhmmpack"
 description = "Python bindings for hmmpack: compact, lossless compression of HMMER3 profile HMMs"
 requires-python = ">=3.9"
-license = "CC0-1.0"
+license = "CC0-1.0 AND SunPro"
+license-files = ["LICENSE.txt"]
+readme = "README.md"
 dynamic = ["version"]
-classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.urls]
+Repository = "https://github.com/Dfam-consortium/hmmpack"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

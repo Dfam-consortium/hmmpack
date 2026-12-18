@@ -35,6 +35,14 @@ let blob = hmmpack::encode(&text)?;      // Vec<u8>
 let text = hmmpack::decode(&blob)?;      // Vec<u8>
 ```
 
+From Python (`pip install pyhmmpack`; see [python/README.md](python/README.md)):
+
+```python
+import pyhmmpack
+blob = pyhmmpack.encode(text)            # bytes -> bytes
+text = pyhmmpack.decode(blob)
+```
+
 `encode` checks that the blob decodes to the input before returning it. A model that
 cannot be coded structurally, or that plain `.xz` compresses better, is stored as plain
 `.xz` inside the blob, so a blob is never larger than `xz -9e` plus one byte.
