@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use std::io::Write as _;
 use crate::container::{MAX_TEXT, Reader, Writer, crc32, put_uv, xz_decode, xz_encode};
 use crate::countmodel as cm;
 use crate::hmmio::{self, Model, tokens};
@@ -664,11 +665,11 @@ fn render_body(out: &mut Vec<u8>, b: &Body) {
     push_row(out, b"        ", b.ins0);
     push_row(out, b"        ", b.tr0);
     for i in 0..b.pos.len() {
-        out.extend_from_slice(format!("{:7} ", i + 1).as_bytes());
+        let _ = write!(out, "{:7} ", i + 1);
         for &v in &b.mat[i * k..(i + 1) * k] {
             push_val(out, v);
         }
-        out.extend_from_slice(format!(" {:6} ", b.pos[i]).as_bytes());
+        let _ = write!(out, " {:6} ", b.pos[i]);
         out.extend_from_slice(b.cons[i]);
         for c in b.other {
             out.push(b' ');
@@ -786,9 +787,33 @@ fn encode_structured(text: &[u8]) -> Result<Writer> {
 fn push_val(out: &mut Vec<u8>, v: i64) {
     if v < 0 {
         out.extend_from_slice(b"        *");
-    } else {
-        out.extend_from_slice(format!(" {:>8}", format!("{}.{:05}", v / 100000, v % 100000)).as_bytes());
+        return;
     }
+    // " {:>8}" of "{int}.{frac:05}", written without allocating
+    let mut buf = [0u8; 32];
+    let mut i = buf.len();
+    let (mut int, mut frac) = (v / 100000, v % 100000);
+    for _ in 0..5 {
+        i -= 1;
+        buf[i] = b'0' + (frac % 10) as u8;
+        frac /= 10;
+    }
+    i -= 1;
+    buf[i] = b'.';
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (int % 10) as u8;
+        int /= 10;
+        if int == 0 {
+            break;
+        }
+    }
+    let digits = &buf[i..];
+    out.push(b' ');
+    for _ in digits.len()..8 {
+        out.push(b' ');
+    }
+    out.extend_from_slice(digits);
 }
 
 fn push_row(out: &mut Vec<u8>, prefix: &[u8], vals: &[i64]) {
@@ -1017,5 +1042,35 @@ mod hostile {
     #[test]
     fn oversized_text_is_refused_by_the_encoder() {
         assert!(encode(&vec![b'\n'; MAX_TEXT + 1]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::push_val;
+
+    #[test]
+    fn push_val_matches_hmmer_layout() {
+        for v in [
+            0,
+            1,
+            9,
+            99_999,
+            100_000,
+            123_456,
+            1_386_290,
+            9_999_999,
+            10_000_000,
+            123_456_789,
+            98_765_432_101,
+        ] {
+            let mut out = Vec::new();
+            push_val(&mut out, v);
+            let want = format!(" {:>8}", format!("{}.{:05}", v / 100000, v % 100000));
+            assert_eq!(String::from_utf8(out).unwrap(), want, "value {v}");
+        }
+        let mut out = Vec::new();
+        push_val(&mut out, -1);
+        assert_eq!(out, b"        *");
     }
 }
