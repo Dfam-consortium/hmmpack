@@ -1,0 +1,106 @@
+# Wheels and sdist for pyhmmpack (python/), published to PyPI when a v* tag is pushed.
+#
+# Linux wheels are built in the manylinux2014 container (glibc 2.17), so they install on
+# RHEL 8 and older HPC systems. Never upload wheels built on a newer host instead.
+# The bindings use the stable ABI (abi3, Python 3.9+): one wheel per platform.
+#
+# Publishing uses PyPI trusted publishing: no token is stored. On PyPI, the project
+# "pyhmmpack" needs a trusted publisher for this repository, workflow file
+# python-wheels.yml and environment "pypi".
+#
+# Run it by hand (workflow_dispatch) to build and test wheels without publishing.
+
+name: python-wheels
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    name: linux-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64, os: ubuntu-latest, python: "3.9" }
+          - { target: aarch64, os: ubuntu-24.04-arm, python: "3.x" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: "2014"
+          args: --release --locked --out dist -m python/Cargo.toml
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Smoke test the wheel
+        run: |
+          python -m pip install dist/*.whl
+          python -m unittest discover -s python/tests -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux-${{ matrix.target }}
+          path: dist
+
+  macos:
+    name: macos-${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64, test: true }
+          - { target: x86_64, test: false } # cross-built on Apple Silicon; not run here
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --locked --out dist -m python/Cargo.toml
+      - uses: actions/setup-python@v6
+        if: matrix.test
+        with:
+          python-version: "3.x"
+      - name: Smoke test the wheel
+        if: matrix.test
+        run: |
+          python -m pip install dist/*.whl
+          python -m unittest discover -s python/tests -v
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-macos-${{ matrix.target }}
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist -m python/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-sdist
+          path: dist
+
+  publish:
+    name: publish to PyPI
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos, sdist]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+      - run: ls -l dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
