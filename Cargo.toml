@@ -9,6 +9,7 @@ repository = "https://github.com/Dfam-consortium/hmmpack"
 readme = "README.md"
 keywords = ["bioinformatics", "compression", "hmmer", "hmm", "dfam"]
 categories = ["compression", "science", "command-line-utilities"]
+exclude = ["python"]
 
 [lib]
 name = "hmmpack"

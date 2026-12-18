@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "pyhmmpack"
+description = "Python bindings for hmmpack: compact, lossless compression of HMMER3 profile HMMs"
+requires-python = ">=3.9"
+license = "CC0-1.0"
+dynamic = ["version"]
+classifiers = ["Programming Language :: Rust", "Programming Language :: Python :: 3"]
+
+[tool.maturin]
+features = ["pyo3/extension-module"]
