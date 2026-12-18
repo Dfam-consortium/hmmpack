@@ -14,7 +14,8 @@ Sizes are totals over per-model blobs; gzip and xz are also applied per model.
 |---|---|---|---|---|---|
 | Dfam 4.0 human (DNA) | 1,401 | 337 MB | 77.8 MB | 58.6 MB | 30.9 MB |
 | Dfam 4.0 zebrafish (DNA) | 1,720 | 848 MB | 102.4 MB | 71.5 MB | 31.9 MB |
-| Pfam-A (protein) | 24,736 | 1,879 MB | not measured | not measured | 241 MB |
+| Dfam 4.0 all curated (DNA) | 30,621 | 11,151 MB | 1,608 MB | 1,158 MB | 538 MB |
+| Pfam-A (protein) | 24,736 | 1,879 MB | 350 MB | 270 MB | 241 MB |
 
 Every model in these sets decodes to byte-identical text.
 
@@ -98,15 +99,15 @@ version.
 ## Format
 
 Byte 0 of a blob is 0 for plain `.xz` or the structured format version (currently 2).
-The structured layout is defined by `src/codec.rs`. Blobs are interchangeable with the
-Python prototype this crate was ported from.
+The structured layout is defined by `src/codec.rs`.
 
 ## Limitations
 
 * The prior model is implemented for DNA only. Protein models use the generic path and
   gain much less.
 * Encoding is slow (about 0.3 to 2.5 s per model), because each stream is compressed
-  several ways and the smallest kept. Decoding takes about 15 to 25 ms per model.
+  several ways and the smallest kept. Decoding is fast: about 3 to 7 ms per Dfam model
+  on one thread (human set 3.2 ms, zebrafish 6.8 ms; hmmpack 0.1.1).
 * Only HMMER3 ASCII text is supported, not binary or pressed files.
 
 ## Licence
